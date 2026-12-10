@@ -1,51 +1,62 @@
 pipeline {
-    agent any // Specifies that the pipeline can run on any available agent
+    agent any
 
     options {
-      skipStagesAfterUnstable()
+        skipDefaultCheckout()
     }
 
-    tools {
-         maven '3.9.11'
+    environment {
+        APP_JAR = 'target/spring-boot-complete-0.0.1-SNAPSHOT.jar'
+        NEXUS_URL = 'http://nexus:8081/repository/maven-snapshots/'
     }
 
     stages {
-        stage('Checkout Source Code') {
+        stage('Checkout') {
             steps {
-                git branch: 'main', url: 'https://github.com/kevinli-webbertech/gs-spring-boot.git' 
+                checkout scm
             }
         }
 
-        stage('Test') {
+        stage('Build JAR') {
             steps {
-                sh 'git --version'
-                sh 'mvn --version'
-                sh 'mvn clean test' // Example for a Maven project
-            }
-        }
-
-        stage('Build and Package') {
-            steps {
-                sh 'mvn clean package -DskipTests'
-            }
-        }
-
-        stage('Archive Artifacts') {
-            steps {
+                sh 'tr -d "\\r" < mvnw > .jenkins-mvnw'
+                sh 'sh ./.jenkins-mvnw -B -ntp clean package'
                 archiveArtifacts artifacts: 'target/*.jar', fingerprint: true
             }
         }
-    }
 
-    post {
-        always {
-            echo 'Pipeline finished.'
-        }
-        success {
-            echo 'Build successful!'
-        }
-        failure {
-            echo 'Build failed!'
+        stage('Publish to Nexus') {
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'nexus-credentials',
+                    usernameVariable: 'NEXUS_USER',
+                    passwordVariable: 'NEXUS_PASSWORD'
+                )]) {
+                    sh '''
+                        set +x
+                        set -eu
+                        settings=$(mktemp)
+                        trap 'rm -f "$settings"' EXIT
+
+                        cat > "$settings" <<'EOF'
+<settings>
+    <servers>
+        <server>
+            <id>nexus-snapshots</id>
+            <username>${env.NEXUS_USER}</username>
+            <password>${env.NEXUS_PASSWORD}</password>
+        </server>
+    </servers>
+</settings>
+EOF
+
+                        sh ./.jenkins-mvnw -B -ntp -s "$settings" \
+                          org.apache.maven.plugins:maven-deploy-plugin:3.1.4:deploy-file \
+                          -Dfile="$APP_JAR" -DpomFile=pom.xml \
+                          -DrepositoryId=nexus-snapshots -Durl="$NEXUS_URL"
+                    '''
+                }
+            }
         }
     }
 }
